@@ -304,3 +304,49 @@ controller box:
 Network using only core's existing REST API, is safe against self-lockout, and — most
 distinctively — makes the resulting configuration **recoverable by design** so the
 "home network changed and now I can't reach my device" failure stops happening.
+
+---
+
+## 11. Implementation notes (resolved during the build)
+
+Grounded on live test box **`192.168.0.106`** (`FPP-Ellen`, PocketBeagle, FPP **10.5**),
+a genuine dual-NIC greenfield (wlan0 = real Wi-Fi dongle on home LAN; eth0 = USB wired).
+
+1. **Version question closed.** FPP 10.5 returns 200 for `network/wifi/status`,
+   `network/gateway`, `network/wifi/scan`, and `proxies`. The compatibility gate passes on
+   10.5; the plugin still feature-detects at runtime and refuses older cores with a clear
+   message. (10.x inlines a full `config` block per interface in the list response; a
+   single-interface GET with no saved config returns `{status,CurrentAddress,CurrentNetmask}`
+   with no `PROTO`, which reads correctly as greenfield.)
+
+2. **PSK-wipe is the real lockout hazard, not just apply.** `network_set_interface()`
+   rewrites `config/interface.<name>` from scratch on every POST, and the API never returns
+   the saved PSK (only `PSKSet`). So the wizard **never POSTs wlan0 unless the operator has
+   (re)entered credentials** — a "keep my Wi-Fi" choice writes nothing. Adding a backup SSID
+   therefore requires re-entering the primary password (explained in-UI), because the whole
+   wlan0 config is rewritten.
+
+3. **Serving-interface detection uses `SERVER_ADDR`,** matched to the interface's own IP —
+   the address the request landed on — not a client-subnet guess. In the pre-Show-Network
+   state both NICs sit on one home subnet, so a client-subnet match is ambiguous; there the
+   wizard stays neutral and uses its "confirm before the risky step" path.
+
+4. **Apply ordering.** eth0 (the show side) is saved and applied first, so a wlan0-connected
+   session is never cut. A live log + a `system/info` self-check confirm connectivity before
+   the wizard advances. eth0 static is written with **no GATEWAY** (per §1-routing finding),
+   plus `DHCPSERVER=1`, `DHCPOFFSET`/`DHCPPOOLSIZE`, `IPFORWARDING=1`.
+
+5. **True auto-revert of a wlan0 credential change is not possible via pure REST** (the API
+   won't read back the old PSK to restore it). The wizard therefore steers away from changing
+   the *serving* wlan0 (default "keep"), and when the operator insists it warns plainly and
+   treats reconnection as manual, backed by the printed rescue card. A future server-side
+   config snapshot could add real auto-revert, at the cost of the pure-REST property.
+
+6. **AJAX from a plugin page needs `nopage=1`.** `plugin.php` wraps `page=` output in FPP's
+   HTML chrome unless `nopage=1` is set; the JSON helper (`leases.php`, used for controller
+   discovery) is fetched with `&nopage=1` and its own `&iface=` param.
+
+7. **Controller discovery** reads the player's handed-out DHCP leases (mirrors core's
+   `getDHCPLeases` via `networkctl`), with manual add-by-address as the always-available
+   fallback. Registering a controller is `POST /api/proxies/{ip}?Description=…`; core merges
+   current leases into the proxy file on every write.

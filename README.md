@@ -4,9 +4,11 @@
 **Show Network**: your show controllers on their own private wired segment behind the
 player, with your home WiFi still reachable for the UI.
 
-> ⚠️ **Early / work in progress.** The repo currently ships Step 1 (a read-only
-> *detect & classify* screen). The network-changing steps are under active development.
-> See [`docs/DESIGN.md`](docs/DESIGN.md) for the full plan.
+> ⚠️ **Beta / under active testing.** The full five-step wizard is implemented
+> (detect → home Wi-Fi → show subnet → safe apply → controllers + rescue card).
+> It has been validated read-only against a live FPP 10.5 dual-NIC box; the
+> network-changing steps are being tested on real hardware. Use on a test player
+> first. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
 ☕ Support: buymeacoffee.com/jm9pwtesct
 
