@@ -516,7 +516,9 @@ $seed = [
 
   function discover() {
     var box = el("snsDisc"); box.innerHTML = '<p class="sns-muted">Looking for devices on the show network…</p>';
-    fetch(SEED.pageBase + "leases.php?iface=eth0").then(function (r) { return r.json(); }).then(function (j) {
+    // nopage=1 strips FPP's HTML chrome so leases.php returns clean JSON;
+    // iface must be its own query param, not appended after the page value.
+    fetch(SEED.pageBase + "leases.php&iface=eth0&nopage=1").then(function (r) { return r.json(); }).then(function (j) {
       var leases = (j && j.leases) || [];
       if (!leases.length) {
         box.innerHTML = '<p class="sns-muted">No devices seen yet. Make sure controllers are plugged into the show switch and powered on, then Refresh. You can also add one by address below.</p>';
