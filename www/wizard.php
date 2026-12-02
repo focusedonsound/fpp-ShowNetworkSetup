@@ -29,6 +29,12 @@ if (!$S["ready"]) {
     return;
 }
 
+// Current global DNS (config/dns). Core emits this to the show DHCP server
+// (EmitDNS) only when DNS1 is set, so it's also the lever for "DNS on the
+// show network". {"status":"Not Configured"} means unset.
+[, $dnsNow, ] = sns_api_get("/network/dns");
+$dnsConfigured = is_array($dnsNow) && !empty($dnsNow["DNS1"]);
+
 // Seed data for the client. Note: wlan0 config carries SSID but NOT the PSK
 // (the API only exposes PSKSet). Nothing sensitive is placed here.
 $seed = [
@@ -46,6 +52,11 @@ $seed = [
     ],
     "recommend"   => $S["recommend"],
     "proxyCount"  => count($S["proxies"]),
+    "dns"         => [
+        "configured" => $dnsConfigured,
+        "dns1"       => $dnsConfigured ? $dnsNow["DNS1"] : "",
+        "dns2"       => ($dnsConfigured && !empty($dnsNow["DNS2"])) ? $dnsNow["DNS2"] : "",
+    ],
     "pageBase"    => "plugin.php?plugin=fpp-ShowNetworkSetup&page=www/",
 ];
 ?>
@@ -80,6 +91,13 @@ $seed = [
     border-bottom:1px solid rgba(127,127,127,.25); font-size:.9em; }
 #snsWizard .sns-muted { opacity:.75; font-size:.9em; }
 #snsWizard .sns-big { font-size:1.15em; }
+#snsWizard .sns-dot { display:inline-block; width:12px; height:12px; border-radius:50%; vertical-align:middle;
+    margin-right:3px; background:#888; }
+#snsWizard .sns-dot.sns-g { background:#2e9e3f; }
+#snsWizard .sns-dot.sns-a { background:#e0a800; }
+#snsWizard .sns-dot.sns-r { background:#c0392b; }
+#snsWizard .sns-dot.sns-u { background:#888; animation:snsPulse 1s infinite; }
+@keyframes snsPulse { 0%,100%{opacity:.4;} 50%{opacity:1;} }
 /* Printable Show Network card */
 #snsCard { border:2px solid #333; border-radius:10px; padding:18px 22px; max-width:520px; background:#fff; color:#111; }
 #snsCard h4 { margin:0 0 10px; } #snsCard dl { margin:0; } #snsCard dt { font-weight:700; margin-top:8px; }
@@ -122,6 +140,9 @@ $seed = [
     backupPsk: "",
     subnetIdx: 0,                  // index into SEED.recommend
     dhcpOffset: 100, dhcpPool: 50,
+    dnsEnabled: (SEED.dns && SEED.dns.configured) || false,
+    dns1: (SEED.dns && SEED.dns.dns1) || "1.1.1.1",
+    dns2: (SEED.dns && SEED.dns.dns2) || "",
     applied: false,
     scanResults: null
   };
@@ -308,7 +329,26 @@ $seed = [
 
     h += '<div class="sns-note" id="snsPlan"></div>';
 
-    h += '<details style="margin-top:10px;"><summary class="sns-muted">Advanced: DHCP range</summary>' +
+    // DNS for the show network (default off).
+    h += '<div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(127,127,127,.25);">';
+    h += '<label style="font-weight:600;display:block;cursor:pointer;">' +
+         '<input type="checkbox" id="snsDns"' + (st.dnsEnabled ? " checked" : "") + '> ' +
+         'Give controllers internet name resolution (DNS)</label>';
+    h += '<p class="sns-muted" style="margin:4px 0 0;">Off by default &mdash; controllers are reached by IP and rarely need it. ' +
+         'Turn it on only if a controller must resolve hostnames (reach a cloud service, pull updates). ' +
+         'This sets the DNS server the player hands out, and also becomes the player’s own preferred DNS.</p>';
+    h += '<div id="snsDnsFields" style="margin-top:8px;' + (st.dnsEnabled ? '' : 'display:none;') + '">' +
+         '<label class="sns-field">DNS server</label>' +
+         '<input type="text" id="snsDns1" value="' + esc(st.dns1) + '" placeholder="1.1.1.1" style="max-width:200px;">' +
+         '<label class="sns-field">Secondary DNS (optional)</label>' +
+         '<input type="text" id="snsDns2" value="' + esc(st.dns2) + '" placeholder="8.8.8.8" style="max-width:200px;">' +
+         '</div>';
+    if (SEED.dns && SEED.dns.configured) {
+      h += '<p class="sns-muted" style="margin-top:6px;">This player already has a DNS server configured (<code>' + esc(SEED.dns.dns1) + '</code>), so controllers would receive it even with this off.</p>';
+    }
+    h += '</div>';
+
+    h += '<details style="margin-top:14px;"><summary class="sns-muted">Advanced: DHCP range</summary>' +
          '<label class="sns-field">First address offset (.X)</label>' +
          '<input type="text" id="snsOffset" value="' + st.dhcpOffset + '" style="max-width:120px;">' +
          '<label class="sns-field">Pool size</label>' +
@@ -322,6 +362,9 @@ $seed = [
     el("snsSubnet").onchange = function () { st.subnetIdx = parseInt(this.value, 10) || 0; updatePlan(); };
     el("snsOffset").oninput = function () { st.dhcpOffset = clampInt(this.value, 2, 250, 100); updatePlan(); };
     el("snsPool").oninput = function () { st.dhcpPool = clampInt(this.value, 1, 200, 50); updatePlan(); };
+    el("snsDns").onchange = function () { st.dnsEnabled = this.checked; el("snsDnsFields").style.display = this.checked ? "" : "none"; };
+    el("snsDns1").oninput = function () { st.dns1 = this.value.trim(); };
+    el("snsDns2").oninput = function () { st.dns2 = this.value.trim(); };
     n.wire();
     updatePlan();
 
@@ -357,6 +400,9 @@ $seed = [
     h += row("Show subnet (eth0)", "static <b>" + esc(s.address) + "</b> / " + esc(s.netmask));
     h += row("DHCP server (eth0)", "on — hands out <code>" + esc(poolStart()) + "</code>–<code>" + esc(poolEnd()) + "</code>");
     h += row("IP forwarding", "on (controllers reach the internet via Wi-Fi)");
+    h += row("DNS for controllers", st.dnsEnabled
+      ? ("on — hand out <code>" + esc(st.dns1) + "</code>" + (st.dns2 ? " , <code>" + esc(st.dns2) + "</code>" : ""))
+      : "<span class=\"sns-muted\">off</span>");
     h += '</tbody></table>';
 
     // Sequencing / lockout guidance
@@ -406,6 +452,13 @@ $seed = [
           BACKUPHIDDEN: "", BACKUPWPA3: ""
         };
         return api("POST", "/network/interface/wlan0", body).then(chk("Wi-Fi settings saved"));
+      });
+    }
+
+    if (st.dnsEnabled && st.dns1) {
+      chain = chain.then(function () {
+        log("Setting DNS server for the show network…");
+        return api("POST", "/network/dns", { DNS1: st.dns1, DNS2: st.dns2 || "" }).then(chk("DNS set to " + st.dns1));
       });
     }
 
@@ -541,10 +594,19 @@ $seed = [
     api("GET", "/proxies").then(function (r) {
       var list = Array.isArray(r.json) ? r.json : [];
       if (!list.length) { box.innerHTML = '<p class="sns-muted">None yet.</p>'; return; }
-      var h = '<table class="sns-tbl"><thead><tr><th>Controller</th><th>Name</th><th>Open</th><th></th></tr></thead><tbody>';
+      var h = '<p class="sns-muted" style="margin:4px 0 2px;">Status: ' +
+              '<span class="sns-dot sns-g"></span> online &nbsp; ' +
+              '<span class="sns-dot sns-a"></span> responds to ping, web UI not answering &nbsp; ' +
+              '<span class="sns-dot sns-r"></span> offline &nbsp; ' +
+              '<button class="buttons" id="snsStatus" type="button" style="margin-left:6px;">Check now</button></p>';
+      h += '<table class="sns-tbl"><thead><tr><th>Status</th><th>Controller</th><th>Name</th><th>Open</th><th></th></tr></thead><tbody>';
+      var hosts = [];
       list.forEach(function (p) {
         var host = p.host || p.ProxyIp || "";
-        h += '<tr><td><code>' + esc(host) + '</code></td><td>' + esc(p.description || "") + '</td>' +
+        hosts.push(host);
+        var sid = "snsSt_" + host.replace(/[^0-9]/g, "_");
+        h += '<tr><td><span class="sns-dot sns-u" id="' + sid + '" title="checking…"></span></td>' +
+             '<td><code>' + esc(host) + '</code></td><td>' + esc(p.description || "") + '</td>' +
              '<td><a class="buttons" href="/' + esc(host) + '/" target="_blank" rel="noopener">UI ↗</a></td>' +
              '<td><button class="buttons" data-del="' + esc(host) + '">Remove</button></td></tr>';
       });
@@ -553,6 +615,39 @@ $seed = [
       Array.prototype.forEach.call(box.querySelectorAll("button[data-del]"), function (b) {
         b.onclick = function () { b.disabled = true; api("DELETE", "/proxies/" + b.getAttribute("data-del")).then(loadProxies); };
       });
+      if (el("snsStatus")) el("snsStatus").onclick = function () { pollStatus(hosts); };
+      scheduleStatus(hosts);
+      pollStatus(hosts);
+    });
+  }
+
+  var statusTimer = null;
+  function clearStatus() { if (statusTimer) { clearInterval(statusTimer); statusTimer = null; } }
+  function scheduleStatus(hosts) { clearStatus(); statusTimer = setInterval(function () { pollStatus(hosts); }, 20000); }
+
+  function setDot(host, cls, title) {
+    var e = el("snsSt_" + host.replace(/[^0-9]/g, "_"));
+    if (e) { e.className = "sns-dot " + cls; e.title = title; }
+  }
+
+  // Red/amber/green: ping first (reachable at all?), then probe the proxied
+  // web UI (same-origin via the player's Apache proxy) to tell "online" from
+  // "powered but web server down".
+  function pollStatus(hosts) {
+    hosts.forEach(function (host) {
+      setDot(host, "sns-u", "checking…");
+      fetch(SEED.pageBase + "ping.php&ip=" + encodeURIComponent(host) + "&nopage=1")
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.alive) { setDot(host, "sns-r", "offline (no ping response)"); return; }
+          var msTxt = (j.ms != null) ? (" — " + j.ms + " ms") : "";
+          var ctrl = ("AbortController" in window) ? new AbortController() : null;
+          var to = setTimeout(function () { if (ctrl) ctrl.abort(); }, 3000);
+          fetch("/" + host + "/", { method: "GET", signal: ctrl ? ctrl.signal : undefined, redirect: "manual" })
+            .then(function () { clearTimeout(to); setDot(host, "sns-g", "online" + msTxt); })
+            .catch(function () { clearTimeout(to); setDot(host, "sns-a", "responds to ping but web UI not answering" + msTxt); });
+        })
+        .catch(function () { setDot(host, "sns-r", "status check unavailable"); });
     });
   }
 
@@ -589,6 +684,7 @@ $seed = [
 
   // ---- router ----
   function go(step) {
+    clearStatus(); // stop any controller status polling when leaving a step
     // Guard: don't let people reach Controllers/Done before applying.
     if ((step === "controllers" || step === "done") && !st.applied) { step = "apply"; }
     st.step = step;
