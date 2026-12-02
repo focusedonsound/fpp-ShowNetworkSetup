@@ -130,21 +130,41 @@ function sns_detect() {
           && $features["network/wifi/status"] && $features["network/gateway"]
           && $fppMajor >= 10;
 
-    // Index interfaces by name; find the one serving this request.
+    // Index interfaces by name, and work out which one is serving this request.
+    //
+    // The precise signal is the *local* address the request landed on
+    // (SERVER_ADDR) matched to an interface's own IP: that is exactly the NIC
+    // the TCP connection terminated on. A client-subnet match (REMOTE_ADDR)
+    // is only a fallback, and it is ambiguous while two NICs share one subnet
+    // (the common pre-Show-Network state, where eth0 and wlan0 are both DHCP
+    // on the home LAN) -- there we stay neutral (null) rather than guess, so
+    // the wizard uses its "confirm before the risky step" path instead of
+    // showing a wrong lockout warning.
     $byName = [];
-    $servingIface = null;
-    $client = isset($_SERVER["REMOTE_ADDR"]) ? $_SERVER["REMOTE_ADDR"] : "";
+    $serverAddr = $_SERVER["SERVER_ADDR"] ?? "";
+    $client = $_SERVER["REMOTE_ADDR"] ?? "";
+    $exactMatch = null;
+    $subnetMatches = [];
     foreach ($interfaces as $if) {
         if (!isset($if["ifname"])) continue;
         $byName[$if["ifname"]] = $if;
-        if ($client !== "" && !empty($if["addr_info"])) {
-            foreach ($if["addr_info"] as $a) {
-                if (($a["family"] ?? "") === "inet"
-                    && sns_ip_in_subnet($client, $a["local"], (int)($a["prefixlen"] ?? 0))) {
-                    $servingIface = $if["ifname"];
-                }
+        if (empty($if["addr_info"])) continue;
+        foreach ($if["addr_info"] as $a) {
+            if (($a["family"] ?? "") !== "inet") continue;
+            if ($serverAddr !== "" && $a["local"] === $serverAddr) {
+                $exactMatch = $if["ifname"];
+            }
+            if ($client !== "" && sns_ip_in_subnet($client, $a["local"], (int)($a["prefixlen"] ?? 0))) {
+                $subnetMatches[$if["ifname"]] = true;
             }
         }
+    }
+    if ($exactMatch !== null) {
+        $servingIface = $exactMatch;              // precise
+    } else if (count($subnetMatches) === 1) {
+        $servingIface = array_key_first($subnetMatches); // one candidate only
+    } else {
+        $servingIface = null;                     // unknown / ambiguous
     }
 
     // wlan0 saved config (inlined in the list on FPP 10.x).
