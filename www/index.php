@@ -124,7 +124,7 @@ $mode = $S["mode"];
         <?php endif; ?>
         <ol>
           <li>Join your home WiFi on <code>wlan0</code> (with an optional phone-hotspot backup).</li>
-          <li>Create the private show subnet on <code>eth0</code> (static + DHCP server + forwarding).</li>
+          <li>Create the private show subnet on <code>eth0</code> (static addressing or a DHCP server &mdash; your choice).</li>
           <li>Apply the changes safely (confirm-or-revert on the WiFi step).</li>
           <li>Discover and register your show controllers.</li>
           <li>Validate everything, then print your <b>Show Network card</b> (rescue address, backup SSID, etc.).</li>

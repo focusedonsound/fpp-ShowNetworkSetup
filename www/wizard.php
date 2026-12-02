@@ -35,6 +35,16 @@ if (!$S["ready"]) {
 [, $dnsNow, ] = sns_api_get("/network/dns");
 $dnsConfigured = is_array($dnsNow) && !empty($dnsNow["DNS1"]);
 
+// Current mDNS reflector state (read-only; the conf is world-readable).
+$mdnsReflector = false;
+$avahiConf = @file_get_contents("/etc/avahi/avahi-daemon.conf");
+if ($avahiConf !== false && preg_match('/^\s*enable-reflector\s*=\s*yes\b/mi', $avahiConf)) {
+    $mdnsReflector = true;
+}
+
+// Current eth0 saved values, so edit-mode re-runs pre-select what's there.
+$eth0DhcpOn = (($S["eth0cfg"]["DHCPSERVER"] ?? ($S["eth0InlineCfg"]["DHCPSERVER"] ?? "0")) == "1");
+
 // Seed data for the client. Note: wlan0 config carries SSID but NOT the PSK
 // (the API only exposes PSKSet). Nothing sensitive is placed here.
 $seed = [
@@ -57,6 +67,8 @@ $seed = [
         "dns1"       => $dnsConfigured ? $dnsNow["DNS1"] : "",
         "dns2"       => ($dnsConfigured && !empty($dnsNow["DNS2"])) ? $dnsNow["DNS2"] : "",
     ],
+    "mdns"        => [ "reflector" => $mdnsReflector ],
+    "eth0DhcpOn"  => $eth0DhcpOn,
     "pageBase"    => "plugin.php?plugin=fpp-ShowNetworkSetup&page=www/",
 ];
 ?>
@@ -139,10 +151,19 @@ $seed = [
     backupSsid: SEED.wlan0.backupSsid || "",
     backupPsk: "",
     subnetIdx: 0,                  // index into SEED.recommend
+    // How controllers get addresses: static (default) | dhcp | dhcpres
+    addrMode: (SEED.mode === "edit" && SEED.eth0DhcpOn) ? "dhcp" : "static",
     dhcpOffset: 100, dhcpPool: 50,
+    reservations: [],              // [{mac, ip}] for dhcpres
+    // Controller internet access (uplink NAT). Only possible when wlan0 is
+    // being (re)written with credentials, so it can't be half-wired.
+    internet: false,
     dnsEnabled: (SEED.dns && SEED.dns.configured) || false,
     dns1: (SEED.dns && SEED.dns.dns1) || "1.1.1.1",
     dns2: (SEED.dns && SEED.dns.dns2) || "",
+    // mDNS reflector: default on for a fresh setup (requested capability);
+    // in edit mode reflect what's already configured.
+    mdnsReflect: (SEED.mode === "edit") ? !!(SEED.mdns && SEED.mdns.reflector) : true,
     applied: false,
     scanResults: null
   };
@@ -310,9 +331,10 @@ $seed = [
   function renderShow() {
     stepHeader("show");
     var servingEth = (SEED.serving === "eth0");
+    var canInternet = (st.wifiAction !== "keep"); // NAT rides on the wlan0 rewrite
     var h = '<div class="sns-card backdrop">';
     h += '<h3>Show Network (<code>eth0</code>)</h3>';
-    h += '<p class="sns-muted">Your controllers get their own private wired network behind this player. The player is the gateway and DHCP server, and its address here is your permanent <b>rescue door</b>.</p>';
+    h += '<p class="sns-muted">Your controllers get their own private wired network behind this player. The player’s address here (<code>.1</code>) is the gateway, the reverse-proxy, and your permanent <b>rescue door</b> — that part is fixed. How the <i>controllers</i> get their addresses is up to you.</p>';
 
     if (servingEth) {
       h += '<div class="sns-warn"><b>You are connected to the player over its wired port right now.</b> Applying this step changes that port’s address, so this page will drop. Reconnect over Wi-Fi first, or be ready to plug into the show switch and reach the player at its new address.</div>';
@@ -327,56 +349,138 @@ $seed = [
     h += '</select>';
     h += '<p class="sns-muted" id="snsSubnetWhy"></p>';
 
-    h += '<div class="sns-note" id="snsPlan"></div>';
+    // --- Addressing mode ---
+    h += '<label class="sns-field" style="margin-top:16px;">How do controllers get their addresses?</label>';
+    h += addrOpt("static", "Static — I assign IPs on each controller",
+      "No DHCP server. You set a fixed address on every controller (recommended for Falcon and other gear that prefers static). Deterministic and DHCP-free.");
+    h += addrOpt("dhcp", "Automatic (DHCP server)",
+      "The player hands out addresses from a pool. Easiest if you don’t want to touch each controller, and it lets this wizard auto-discover them.");
+    h += addrOpt("dhcpres", "Automatic with reservations",
+      "DHCP, but each controller always gets the same address (pinned by its MAC). Deterministic and automatic — you provide each controller’s MAC.");
 
-    // DNS for the show network (default off).
+    h += '<div id="snsAddrDetail"></div>';
+
+    h += '<div class="sns-note" id="snsPlan" style="margin-top:14px;"></div>';
+
+    // --- mDNS reflector ---
     h += '<div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(127,127,127,.25);">';
     h += '<label style="font-weight:600;display:block;cursor:pointer;">' +
-         '<input type="checkbox" id="snsDns"' + (st.dnsEnabled ? " checked" : "") + '> ' +
-         'Give controllers internet name resolution (DNS)</label>';
-    h += '<p class="sns-muted" style="margin:4px 0 0;">Off by default &mdash; controllers are reached by IP and rarely need it. ' +
-         'Turn it on only if a controller must resolve hostnames (reach a cloud service, pull updates). ' +
-         'This sets the DNS server the player hands out, and also becomes the player’s own preferred DNS.</p>';
-    h += '<div id="snsDnsFields" style="margin-top:8px;' + (st.dnsEnabled ? '' : 'display:none;') + '">' +
-         '<label class="sns-field">DNS server</label>' +
-         '<input type="text" id="snsDns1" value="' + esc(st.dns1) + '" placeholder="1.1.1.1" style="max-width:200px;">' +
-         '<label class="sns-field">Secondary DNS (optional)</label>' +
-         '<input type="text" id="snsDns2" value="' + esc(st.dns2) + '" placeholder="8.8.8.8" style="max-width:200px;">' +
-         '</div>';
-    if (SEED.dns && SEED.dns.configured) {
-      h += '<p class="sns-muted" style="margin-top:6px;">This player already has a DNS server configured (<code>' + esc(SEED.dns.dns1) + '</code>), so controllers would receive it even with this off.</p>';
-    }
+         '<input type="checkbox" id="snsMdns"' + (st.mdnsReflect ? " checked" : "") + '> ' +
+         'Resolve <code>.local</code> names across both networks (mDNS reflector)</label>';
+    h += '<p class="sns-muted" style="margin:4px 0 0;">Relays <code>.local</code> name lookups between your home Wi-Fi and the show subnet, so the player (and any device that advertises a name) can be found by name from either side. Recommended — it helps you get back in if addresses change. Toggling this restarts the mDNS service briefly.</p>';
     h += '</div>';
 
-    h += '<details style="margin-top:14px;"><summary class="sns-muted">Advanced: DHCP range</summary>' +
-         '<label class="sns-field">First address offset (.X)</label>' +
-         '<input type="text" id="snsOffset" value="' + st.dhcpOffset + '" style="max-width:120px;">' +
-         '<label class="sns-field">Pool size</label>' +
-         '<input type="text" id="snsPool" value="' + st.dhcpPool + '" style="max-width:120px;">' +
-         '</details>';
+    // --- Advanced: internet access + DNS ---
+    h += '<details style="margin-top:14px;"' + (st.internet ? " open" : "") + '><summary class="sns-muted">Advanced: let controllers reach the internet</summary>';
+    h += '<div style="padding:8px 0 0;">';
+    if (!canInternet) {
+      h += '<p class="sns-muted">To let controllers reach the internet, the player has to re-save its Wi-Fi uplink (that’s where the NAT lives). Choose <b>Add a backup</b> or <b>Change my Wi-Fi</b> in the previous step — i.e. enter your Wi-Fi password — and this option unlocks. Left off, the show network stays isolated, which is what most setups want.</p>';
+    } else {
+      h += '<label style="font-weight:600;display:block;cursor:pointer;">' +
+           '<input type="checkbox" id="snsNet"' + (st.internet ? " checked" : "") + '> ' +
+           'Let controllers reach the internet through this player</label>';
+      h += '<p class="sns-muted" style="margin:4px 0 8px;">Off by default — controllers usually only need the local show network. On, the player NATs them out your home Wi-Fi (for firmware pulls, time sync, etc.).</p>';
+      h += '<div id="snsNetFields" style="' + (st.internet ? '' : 'display:none;') + '">';
+      h += '<label style="font-weight:600;display:block;cursor:pointer;margin-top:6px;">' +
+           '<input type="checkbox" id="snsDns"' + (st.dnsEnabled ? " checked" : "") + '> Also give controllers DNS (internet name resolution)</label>';
+      h += '<div id="snsDnsFields" style="margin-top:6px;' + (st.dnsEnabled ? '' : 'display:none;') + '">' +
+           '<label class="sns-field">DNS server</label>' +
+           '<input type="text" id="snsDns1" value="' + esc(st.dns1) + '" placeholder="1.1.1.1" style="max-width:200px;">' +
+           '<label class="sns-field">Secondary DNS (optional)</label>' +
+           '<input type="text" id="snsDns2" value="' + esc(st.dns2) + '" placeholder="8.8.8.8" style="max-width:200px;">' +
+           '<p class="sns-muted" style="margin-top:4px;">This also becomes the player’s own preferred DNS.</p>' +
+           '</div>';
+      h += '</div>';
+    }
+    h += '</div></details>';
 
     h += '</div>';
     var n = nav("← Back", function () { go("wifi"); }, "Next: Review →", function () { go("apply"); });
     el("snsBody").innerHTML = h + n.html;
 
-    el("snsSubnet").onchange = function () { st.subnetIdx = parseInt(this.value, 10) || 0; updatePlan(); };
-    el("snsOffset").oninput = function () { st.dhcpOffset = clampInt(this.value, 2, 250, 100); updatePlan(); };
-    el("snsPool").oninput = function () { st.dhcpPool = clampInt(this.value, 1, 200, 50); updatePlan(); };
-    el("snsDns").onchange = function () { st.dnsEnabled = this.checked; el("snsDnsFields").style.display = this.checked ? "" : "none"; };
-    el("snsDns1").oninput = function () { st.dns1 = this.value.trim(); };
-    el("snsDns2").oninput = function () { st.dns2 = this.value.trim(); };
+    el("snsSubnet").onchange = function () { st.subnetIdx = parseInt(this.value, 10) || 0; renderAddrDetail(); updatePlan(); };
+    ["static", "dhcp", "dhcpres"].forEach(function (k) {
+      var o = el("snsAddr_" + k); if (o) o.onclick = function () { st.addrMode = k; renderShow(); };
+    });
+    el("snsMdns").onchange = function () { st.mdnsReflect = this.checked; };
+    if (el("snsNet")) el("snsNet").onchange = function () {
+      st.internet = this.checked; el("snsNetFields").style.display = this.checked ? "" : "none"; updatePlan();
+    };
+    if (el("snsDns")) el("snsDns").onchange = function () {
+      st.dnsEnabled = this.checked; el("snsDnsFields").style.display = this.checked ? "" : "none";
+    };
+    if (el("snsDns1")) el("snsDns1").oninput = function () { st.dns1 = this.value.trim(); };
+    if (el("snsDns2")) el("snsDns2").oninput = function () { st.dns2 = this.value.trim(); };
     n.wire();
+    renderAddrDetail();
     updatePlan();
+
+    function addrOpt(key, title, sub) {
+      var sel = (st.addrMode === key) ? " sel" : "";
+      return '<div class="sns-opt' + sel + '" id="snsAddr_' + key + '"><b>' + esc(title) + '</b><span class="sns-sub">' + sub + '</span></div>';
+    }
+
+    function renderAddrDetail() {
+      var d = el("snsAddrDetail"); if (!d) return;
+      var s = subnet(), base = s.network.replace(/\.0$/, "");
+      if (st.addrMode === "static") {
+        d.innerHTML = '<p class="sns-muted" style="margin-top:8px;">Give each controller a fixed address in <code>' + esc(s.network + "/" + s.prefix) +
+          '</code> — e.g. <code>' + esc(base) + '.10</code>, <code>' + esc(base) + '.11</code>… Avoid <code>' + esc(s.address) +
+          '</code> (the player). Set its gateway to <code>' + esc(s.address) + '</code>. You’ll register them by address in the next steps.</p>';
+      } else {
+        var h2 = '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;">' +
+          '<div><label class="sns-field" style="margin-top:0;">First address (.X)</label>' +
+          '<input type="text" id="snsOffset" value="' + st.dhcpOffset + '" style="max-width:120px;"></div>' +
+          '<div><label class="sns-field" style="margin-top:0;">Pool size</label>' +
+          '<input type="text" id="snsPool" value="' + st.dhcpPool + '" style="max-width:120px;"></div></div>';
+        if (st.addrMode === "dhcpres") {
+          h2 += '<label class="sns-field">Reservations (MAC → address)</label><div id="snsResList"></div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">' +
+            '<input type="text" id="snsResMac" placeholder="aa:bb:cc:dd:ee:ff" style="max-width:200px;">' +
+            '<input type="text" id="snsResIp" placeholder="' + esc(base) + '.50" style="max-width:160px;">' +
+            '<button class="buttons" id="snsResAdd" type="button">Add reservation</button></div>' +
+            '<p class="sns-muted" style="margin-top:4px;">Optional — leave empty for a plain pool. Reserved addresses can sit outside the pool range.</p>';
+        }
+        d.innerHTML = h2;
+        if (el("snsOffset")) el("snsOffset").oninput = function () { st.dhcpOffset = clampInt(this.value, 2, 250, 100); updatePlan(); };
+        if (el("snsPool")) el("snsPool").oninput = function () { st.dhcpPool = clampInt(this.value, 1, 200, 50); updatePlan(); };
+        if (el("snsResAdd")) el("snsResAdd").onclick = function () {
+          var mac = (el("snsResMac").value || "").trim(), ip = (el("snsResIp").value || "").trim();
+          if (!/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(mac)) { alert("Enter a MAC like aa:bb:cc:dd:ee:ff"); return; }
+          if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { alert("Enter a valid IPv4 address"); return; }
+          st.reservations.push({ mac: mac.toLowerCase(), ip: ip }); renderAddrDetail();
+        };
+        renderResList();
+      }
+    }
+
+    function renderResList() {
+      var box = el("snsResList"); if (!box) return;
+      if (!st.reservations.length) { box.innerHTML = '<p class="sns-muted">None yet.</p>'; return; }
+      var h3 = '<table class="sns-tbl"><tbody>';
+      st.reservations.forEach(function (r, i) {
+        h3 += '<tr><td><code>' + esc(r.mac) + '</code></td><td><code>' + esc(r.ip) + '</code></td>' +
+              '<td><button class="buttons" data-res="' + i + '" type="button">Remove</button></td></tr>';
+      });
+      h3 += '</tbody></table>'; box.innerHTML = h3;
+      Array.prototype.forEach.call(box.querySelectorAll("button[data-res]"), function (b) {
+        b.onclick = function () { st.reservations.splice(parseInt(b.getAttribute("data-res"), 10), 1); renderAddrDetail(); };
+      });
+    }
 
     function updatePlan() {
       var s = subnet();
       el("snsSubnetWhy").innerHTML = "Chosen from the 172.16/12 private range because home routers almost never use it" +
         (SEED.wlan0.ssid ? " (and it avoids your home network)." : ".");
+      var addrLine = (st.addrMode === "static")
+        ? "<b>Controllers:</b> static IPs you assign in <code>" + esc(s.network + "/" + s.prefix) + "</code>"
+        : "<b>Controllers get:</b> <code>" + esc(poolStart()) + "</code> – <code>" + esc(poolEnd()) + "</code> automatically" +
+          (st.addrMode === "dhcpres" && st.reservations.length ? " (" + st.reservations.length + " reserved)" : "");
       el("snsPlan").innerHTML =
-        "<b>Player (rescue door):</b> <code>" + esc(s.address) + "</code><br>" +
-        "<b>Netmask:</b> <code>" + esc(s.netmask) + "</code><br>" +
-        "<b>Controllers get:</b> <code>" + esc(poolStart()) + "</code> – <code>" + esc(poolEnd()) + "</code> automatically<br>" +
-        "<b>Internet for controllers:</b> forwarded out your home Wi-Fi";
+        "<b>Player (rescue door):</b> <code>" + esc(s.address) + "</code> &nbsp; <b>Netmask:</b> <code>" + esc(s.netmask) + "</code><br>" +
+        addrLine + "<br>" +
+        "<b>Internet for controllers:</b> " + (st.internet ? "on (NAT out Wi-Fi)" : "off (isolated)") +
+        " &nbsp; <b>mDNS reflector:</b> " + (st.mdnsReflect ? "on" : "off");
     }
   }
   function clampInt(v, lo, hi, dflt) { v = parseInt(v, 10); if (isNaN(v)) return dflt; return Math.max(lo, Math.min(hi, v)); }
@@ -398,10 +502,21 @@ $seed = [
           : "Join <b>" + esc(st.ssid) + "</b>" + (st.backupSsid ? " + backup <b>" + esc(st.backupSsid) + "</b>" : ""))
       : "<span class=\"sns-muted\">unchanged</span>");
     h += row("Show subnet (eth0)", "static <b>" + esc(s.address) + "</b> / " + esc(s.netmask));
-    h += row("DHCP server (eth0)", "on — hands out <code>" + esc(poolStart()) + "</code>–<code>" + esc(poolEnd()) + "</code>");
-    h += row("IP forwarding", "on (controllers reach the internet via Wi-Fi)");
-    h += row("DNS for controllers", st.dnsEnabled
+    if (st.addrMode === "static") {
+      h += row("Controller addresses", "<b>static</b> — you assign them (no DHCP server)");
+    } else if (st.addrMode === "dhcp") {
+      h += row("Controller addresses", "DHCP server on — hands out <code>" + esc(poolStart()) + "</code>–<code>" + esc(poolEnd()) + "</code>");
+    } else {
+      h += row("Controller addresses", "DHCP server on (<code>" + esc(poolStart()) + "</code>–<code>" + esc(poolEnd()) + "</code>) with <b>" + st.reservations.length + "</b> reservation(s)");
+    }
+    h += row("Controller internet", st.internet
+      ? "on — NAT out your home Wi-Fi"
+      : "<span class=\"sns-muted\">off (isolated)</span>");
+    h += row("DNS for controllers", (st.internet && st.dnsEnabled)
       ? ("on — hand out <code>" + esc(st.dns1) + "</code>" + (st.dns2 ? " , <code>" + esc(st.dns2) + "</code>" : ""))
+      : "<span class=\"sns-muted\">off</span>");
+    h += row("mDNS reflector", st.mdnsReflect
+      ? "on — <code>.local</code> names resolve on both networks"
       : "<span class=\"sns-muted\">off</span>");
     h += '</tbody></table>';
 
@@ -442,39 +557,64 @@ $seed = [
 
     var chain = Promise.resolve();
 
+    // Internet for controllers = NAT on the uplink (wlan0), so it rides on the
+    // wlan0 rewrite. It is gated in the UI to require credentials, so this is
+    // only ever reached when we are writing wlan0 anyway.
+    var wlanForward = (willWriteWifi && st.internet) ? 2 : 0;
+
     if (willWriteWifi) {
       chain = chain.then(function () {
-        log("Saving Wi-Fi settings…");
+        log("Saving Wi-Fi settings" + (wlanForward ? " (with internet sharing)" : "") + "…");
         var body = {
           INTERFACE: "wlan0", PROTO: "dhcp",
           SSID: st.ssid, PSK: st.psk, HIDDEN: st.hidden ? "1" : "", WPA3: st.wpa3 ? "1" : "",
           BACKUPSSID: st.backupSsid || "", BACKUPPSK: st.backupPsk || "",
-          BACKUPHIDDEN: "", BACKUPWPA3: ""
+          BACKUPHIDDEN: "", BACKUPWPA3: "",
+          IPFORWARDING: wlanForward
         };
         return api("POST", "/network/interface/wlan0", body).then(chk("Wi-Fi settings saved"));
       });
     }
 
-    if (st.dnsEnabled && st.dns1) {
+    if (willWriteWifi && st.internet && st.dnsEnabled && st.dns1) {
       chain = chain.then(function () {
-        log("Setting DNS server for the show network…");
+        log("Setting DNS server for controllers…");
         return api("POST", "/network/dns", { DNS1: st.dns1, DNS2: st.dns2 || "" }).then(chk("DNS set to " + st.dns1));
       });
     }
 
     chain = chain.then(function () {
-      log("Saving show subnet on eth0…");
+      var dhcpOn = (st.addrMode === "dhcp" || st.addrMode === "dhcpres");
+      log(dhcpOn ? "Saving show subnet + DHCP server on eth0…" : "Saving show subnet on eth0 (static, no DHCP)…");
+      // eth0 never NATs (routing is global once the uplink shares); it is the
+      // private show side. PROTO is always static (the player owns .1).
       var body = {
         INTERFACE: "eth0", PROTO: "static",
         ADDRESS: s.address, NETMASK: s.netmask,
-        DHCPSERVER: 1, DHCPOFFSET: st.dhcpOffset, DHCPPOOLSIZE: st.dhcpPool,
-        IPFORWARDING: 1
+        DHCPSERVER: dhcpOn ? 1 : 0,
+        IPFORWARDING: 0
       };
+      if (dhcpOn) { body.DHCPOFFSET = st.dhcpOffset; body.DHCPPOOLSIZE = st.dhcpPool; }
+      if (st.addrMode === "dhcpres" && st.reservations.length) {
+        body.Leases = {}; st.reservations.forEach(function (r) { body.Leases[r.ip] = r.mac; });
+      }
       return api("POST", "/network/interface/eth0", body).then(chk("Show subnet saved"));
     }).then(function () {
       log("Applying eth0 (bringing up the show network)…");
       return api("POST", "/network/interface/eth0/apply").then(chk("Show network is up on " + s.address));
     });
+
+    if (st.mdnsReflect !== (SEED.mdns && SEED.mdns.reflector)) {
+      chain = chain.then(function () {
+        log((st.mdnsReflect ? "Enabling" : "Disabling") + " mDNS reflector…");
+        return fetch(SEED.pageBase + "mdns.php&action=" + (st.mdnsReflect ? "enable" : "disable") + "&nopage=1")
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (j && j.ok) { log("mDNS reflector " + (st.mdnsReflect ? "on" : "off"), "ok"); }
+            else { log("mDNS reflector change did not confirm (non-fatal)", "bad"); }
+          }).catch(function () { log("mDNS reflector change failed (non-fatal)", "bad"); });
+      });
+    }
 
     chain = chain.then(function () {
       log("Verifying this page is still connected…");
@@ -487,6 +627,13 @@ $seed = [
         // Fire and don't hard-wait: the serving link may go away mid-request.
         api("POST", "/network/interface/wlan0/apply");
         return new Promise(function (res) { setTimeout(res, 2500); });
+      });
+    } else if (willWriteWifi) {
+      // Backup-SSID / internet-sharing case: primary SSID unchanged, so
+      // re-applying wlan0 keeps us connected but activates NAT + backup.
+      chain = chain.then(function () {
+        log("Re-applying Wi-Fi (same network) to activate the new settings…");
+        return api("POST", "/network/interface/wlan0/apply").then(function () {}).catch(function () {});
       });
     }
 
@@ -536,14 +683,21 @@ $seed = [
   function renderControllers() {
     stepHeader("controllers");
     var s = subnet();
+    var staticMode = (st.addrMode === "static");
     var h = '<div class="sns-card backdrop">';
     h += '<h3>Show controllers</h3>';
-    h += '<p class="sns-muted">Plug your controllers into the show switch and power them on. They’ll get an address from this player automatically. Register each one and FPP will reverse-proxy its web UI so you can reach it from your home network.</p>';
-    h += '<div style="display:flex;gap:8px;align-items:center;margin:10px 0;">' +
-         '<button class="buttons" id="snsRefresh" type="button">Refresh discovered devices</button>' +
-         '<span class="sns-muted" id="snsDiscMsg"></span></div>';
-    h += '<div id="snsDisc"></div>';
-    h += '<hr style="opacity:.3;margin:16px 0;">';
+    if (staticMode) {
+      h += '<p class="sns-muted">You’re assigning static IPs. On each controller, set a fixed address in <code>' + esc(s.network + "/" + s.prefix) + '</code> (gateway <code>' + esc(s.address) + '</code>), plug it into the show switch, then add it here by that address. FPP will reverse-proxy its web UI so you can reach it from your home network.</p>';
+    } else {
+      h += '<p class="sns-muted">Plug your controllers into the show switch and power them on — they’ll get an address from this player automatically. Register each one and FPP will reverse-proxy its web UI so you can reach it from your home network.</p>';
+    }
+    if (!staticMode) {
+      h += '<div style="display:flex;gap:8px;align-items:center;margin:10px 0;">' +
+           '<button class="buttons" id="snsRefresh" type="button">Refresh discovered devices</button>' +
+           '<span class="sns-muted" id="snsDiscMsg"></span></div>';
+      h += '<div id="snsDisc"></div>';
+      h += '<hr style="opacity:.3;margin:16px 0;">';
+    }
     h += '<label class="sns-field">Add a controller by address</label>';
     h += '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
          '<input type="text" id="snsAddIp" placeholder="' + esc(poolStart()) + '" style="max-width:200px;">' +
@@ -555,16 +709,16 @@ $seed = [
     el("snsBody").innerHTML = h + n.html;
     n.wire();
 
-    el("snsRefresh").onclick = discover;
+    if (el("snsRefresh")) el("snsRefresh").onclick = discover;
     el("snsAdd").onclick = function () {
       var ip = el("snsAddIp").value.trim(), d = el("snsAddDesc").value.trim();
-      if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { el("snsDiscMsg").textContent = "Enter a valid IPv4 address."; return; }
+      if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { alert("Enter a valid IPv4 address (e.g. " + poolStart() + ")."); return; }
       el("snsAdd").disabled = true;
       var q = d ? ("?Description=" + encodeURIComponent(d)) : "";
       api("POST", "/proxies/" + ip + q).then(function () { el("snsAddIp").value = ""; el("snsAddDesc").value = ""; el("snsAdd").disabled = false; loadProxies(); });
     };
     loadProxies();
-    discover();
+    if (!staticMode) discover();
   }
 
   function discover() {
@@ -666,8 +820,12 @@ $seed = [
     h += '<dt>Reach the player (home Wi-Fi)</dt><dd>http://' + esc(SEED.host) + '.local</dd>';
     h += '<dt>Main Wi-Fi</dt><dd>' + esc(st.wifiAction === "change" ? st.ssid : (SEED.wlan0.ssid || "(set in FPP)")) + '</dd>';
     if (st.backupSsid || SEED.wlan0.backupSsid) h += '<dt>Backup Wi-Fi</dt><dd>' + esc(st.backupSsid || SEED.wlan0.backupSsid) + '</dd>';
+    if (st.mdnsReflect) h += '<dt>Reach by name</dt><dd>' + esc(SEED.host) + '.local works on home Wi-Fi and the show network</dd>';
     h += '<dt>Wired rescue door</dt><dd>plug a laptop into the show switch → http://' + esc(s.address) + '</dd>';
-    h += '<dt>Show subnet</dt><dd>' + esc(s.network + "/" + s.prefix) + ' (controllers ' + esc(poolStart()) + '–' + esc(poolEnd()) + ')</dd>';
+    h += '<dt>Show subnet</dt><dd>' + esc(s.network + "/" + s.prefix) +
+         (st.addrMode === "static"
+            ? ' (controllers = static IPs you assigned)'
+            : ' (controllers ' + esc(poolStart()) + '–' + esc(poolEnd()) + ')') + '</dd>';
     h += '</dl></div>';
 
     h += '<p style="margin-top:14px;"><button class="buttons btn-primary" id="snsPrint" type="button">Print this card</button> ' +

@@ -181,7 +181,10 @@ function sns_detect() {
 
     $eth0Static  = (($eth0cfg["PROTO"] ?? ($eth0InlineCfg["PROTO"] ?? "")) === "static");
     $eth0DHCPsrv = (($eth0cfg["DHCPSERVER"] ?? ($eth0InlineCfg["DHCPSERVER"] ?? "0")) == "1");
-    $showConfigured = $eth0Static && $eth0DHCPsrv;
+    // A show network is "eth0 is static" regardless of whether the DHCP server
+    // is on -- static-addressing setups (no DHCP server) are a first-class mode,
+    // so keying edit-mode on DHCPSERVER would wrongly read them as greenfield.
+    $showConfigured = $eth0Static;
     $mode = $showConfigured ? "edit" : "greenfield";
 
     return [
