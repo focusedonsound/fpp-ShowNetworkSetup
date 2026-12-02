@@ -346,7 +346,38 @@ a genuine dual-NIC greenfield (wlan0 = real Wi-Fi dongle on home LAN; eth0 = USB
    HTML chrome unless `nopage=1` is set; the JSON helper (`leases.php`, used for controller
    discovery) is fetched with `&nopage=1` and its own `&iface=` param.
 
-7. **Controller discovery** reads the player's handed-out DHCP leases (mirrors core's
-   `getDHCPLeases` via `networkctl`), with manual add-by-address as the always-available
-   fallback. Registering a controller is `POST /api/proxies/{ip}?Description=…`; core merges
-   current leases into the proxy file on every write.
+7. **Controller discovery** prefers the pure-REST source — `GET /api/network/interface/eth0`
+   returns `CurrentLeases` (`{ip: mac}`) directly — and falls back to a `networkctl`-parsing
+   helper (`leases.php`) on builds without it. Manual add-by-address is always available.
+   Registering a controller is `POST /api/proxies/{ip}?Description=…`; core merges current
+   leases into the proxy file on every write.
+
+8. **Controller addressing is the operator's choice, not DHCP-only.** Falcon and similar gear
+   often dislike DHCP, and many builders want deterministic addresses, so Step 2 offers three
+   modes: **static (default)** — `DHCPSERVER=0`, the operator sets fixed IPs on each controller;
+   **automatic** — DHCP server with a pool; **automatic with reservations** — DHCP with MAC→IP
+   pins (core's `Leases` map). The player's `eth0` is **always** static at `.1` regardless of
+   mode (it owns the gateway / proxy / rescue address). Step 1 therefore classifies "already a
+   show network" on *eth0 being static*, not on the DHCP server being on, so a static-mode
+   setup re-reads as edit rather than greenfield. In static mode, discovery is manual add-by-IP.
+
+9. **"Controllers reach the internet" is a gated opt-in, wired on the uplink.** Core's masquerade
+   rule is `nft … oif <interface-with-IPFORWARDING=2> masquerade` and `net.ipv4.ip_forward` is a
+   global sysctl, so NAT for the show subnet has to live on the **uplink (wlan0)**, not eth0.
+   The option therefore sets `IPFORWARDING=2` on `wlan0` and only unlocks when wlan0 is being
+   rewritten with credentials (so it can never be half-wired); `eth0` never NATs. **DNS is a
+   sub-option of internet access** (it's meaningless without it) and writes the global
+   `config/dns`, which is the only lever core exposes for the show DHCP server's `EmitDNS`.
+   Isolated with no DNS is the default — the common, safe case.
+
+10. **mDNS reflector** (`mdns.php`) relays `.local` resolution between the home and show segments
+    by toggling Avahi's `enable-reflector` in `/etc/avahi/avahi-daemon.conf` and restarting the
+    daemon. This is the one setting outside the REST API; the PHP web user is `fpp`, which has
+    passwordless sudo (the same mechanism core uses, e.g. `cape.php`), and the write is bounded to
+    a fixed file and literal `yes`/`no`. Core does not currently manage this, which makes it a
+    clean thing for core to absorb later. Default on for a fresh setup.
+
+11. **Validated live (2026-12-02) on `192.168.0.106`:** running the wizard brought the show network
+    up (`wlan0` home + `eth0` 172.16.1.1), two real controllers pulled DHCP leases and
+    auto-registered as proxies, and the mDNS-reflector enable/disable path was confirmed reversible.
+    The end-to-end mechanism works on real hardware.
