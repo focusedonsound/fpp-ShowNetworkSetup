@@ -1,0 +1,44 @@
+{
+  "repoName": "fpp-ShowNetworkSetup",
+  "name": "Show Network Setup",
+  "author": "Nick Scilingo (FocusedOnSound)",
+  "description": "Guided, recoverable setup for an FPP Show Network (proxied dual-NIC): join your home WiFi on wlan0, stand up a private static show segment on eth0 with a DHCP server + reverse-proxy reach-through, and register your controllers - all without stranding the device.",
+  "homeURL": "https://github.com/focusedonsound/fpp-ShowNetworkSetup",
+  "srcURL": "https://github.com/focusedonsound/fpp-ShowNetworkSetup.git",
+  "bugURL": "https://github.com/focusedonsound/fpp-ShowNetworkSetup/issues",
+  "iconURL": "https://raw.githubusercontent.com/focusedonsound/fpp-ShowNetworkSetup/main/icon.png",
+  "allowUpdates": 1,
+  "releaseNotesStyle": "gitRelease",
+  "privacy": {
+    "summary": "Runs entirely on-device. It drives FPP's own network and proxy APIs to configure a Show Network; it makes no outbound network calls, has no registration or license server, and sends nothing off the device.",
+    "sends": [],
+    "collects": [
+      {
+        "what": "the Show Network settings you choose (show subnet, DHCP range, registered controller IPs/labels, backup SSID name) saved so the wizard can show and edit them later",
+        "about": "household",
+        "keptDays": null,
+        "canDelete": true,
+        "where": "plugindata/fpp-ShowNetworkSetup/state/shownetwork.json"
+      }
+    ],
+    "sensors": [],
+    "remoteAccess": "none",
+    "systemChanges": [
+      { "kind": "network", "what": "reconfigures network interfaces through FPP core's own network API: joins home WiFi on wlan0 (DHCP), sets eth0 to a private static address, enables a DHCP server and IP forwarding on eth0. Applied by FPP core (fppinit setupNetwork). The prior interface configuration is backed up before any change." },
+      { "kind": "network", "what": "adds reverse-proxy entries (proxy-config.conf) through FPP core's proxy API so show controllers are reachable through the player, triggering FPP's own Apache reload." }
+    ],
+    "closedCode": false,
+    "other": "Reads WiFi credentials only through FPP's own local network API in order to show and preserve the current configuration; the pre-shared key is masked in the UI, never written to logs or plugin state, and never transmitted off the device. The wizard changes networking only, and only when you confirm each step."
+  },
+  "versions": [
+    {
+      "minFPPVersion": "10.0",
+      "maxFPPVersion": "0",
+      "branch": "main",
+      "sha": "",
+      "dependencies": {
+        "packages": []
+      }
+    }
+  ]
+}

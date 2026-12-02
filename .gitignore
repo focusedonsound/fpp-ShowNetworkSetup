@@ -1,0 +1,11 @@
+# Editor / OS cruft
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local scratch / runtime state (never committed)
+state/
+*.log
+*.bak
+*.bak-*
