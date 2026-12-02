@@ -722,11 +722,19 @@ $seed = [
   }
 
   function discover() {
-    var box = el("snsDisc"); box.innerHTML = '<p class="sns-muted">Looking for devices on the show network…</p>';
-    // nopage=1 strips FPP's HTML chrome so leases.php returns clean JSON;
-    // iface must be its own query param, not appended after the page value.
-    fetch(SEED.pageBase + "leases.php&iface=eth0&nopage=1").then(function (r) { return r.json(); }).then(function (j) {
-      var leases = (j && j.leases) || [];
+    var box = el("snsDisc"); if (!box) return;
+    box.innerHTML = '<p class="sns-muted">Looking for devices on the show network…</p>';
+    // Prefer the pure-REST source: GET eth0 returns CurrentLeases {ip: mac}.
+    // Fall back to the leases.php helper on builds that don't surface it.
+    api("GET", "/network/interface/eth0").then(function (r) {
+      var cl = r.json && r.json.CurrentLeases;
+      if (cl && typeof cl === "object" && Object.keys(cl).length) {
+        return Object.keys(cl);
+      }
+      return fetch(SEED.pageBase + "leases.php&iface=eth0&nopage=1")
+        .then(function (x) { return x.json(); })
+        .then(function (j) { return (j && j.leases) || []; });
+    }).then(function (leases) {
       if (!leases.length) {
         box.innerHTML = '<p class="sns-muted">No devices seen yet. Make sure controllers are plugged into the show switch and powered on, then Refresh. You can also add one by address below.</p>';
         return;
@@ -740,7 +748,7 @@ $seed = [
       Array.prototype.forEach.call(box.querySelectorAll("button[data-ip]"), function (b) {
         b.onclick = function () { b.disabled = true; api("POST", "/proxies/" + b.getAttribute("data-ip")).then(function () { loadProxies(); discover(); }); };
       });
-    }).catch(function () { box.innerHTML = '<p class="sns-muted">Discovery unavailable on this build — add controllers by address below.</p>'; });
+    }).catch(function () { box.innerHTML = '<p class="sns-muted">Discovery unavailable — add controllers by address below.</p>'; });
   }
 
   function loadProxies() {
