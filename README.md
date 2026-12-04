@@ -10,8 +10,6 @@ player, with your home WiFi still reachable for the UI.
 > network-changing steps are being tested on real hardware. Use on a test player
 > first. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
-☕ Support: buymeacoffee.com/jm9pwtesct
-
 ---
 
 ## What problem this solves

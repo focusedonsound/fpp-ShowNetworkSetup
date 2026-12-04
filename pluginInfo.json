@@ -10,11 +10,11 @@
   "allowUpdates": 1,
   "releaseNotesStyle": "gitRelease",
   "privacy": {
-    "summary": "Runs entirely on-device. It drives FPP's own network and proxy APIs to configure a Show Network; it makes no outbound network calls, has no registration or license server, and sends nothing off the device.",
+    "summary": "Runs entirely on-device. It drives FPP's own network and proxy APIs to set up a Show Network, makes no outbound calls, has no license server, and sends nothing off the device.",
     "sends": [],
     "collects": [
       {
-        "what": "the Show Network settings you choose (show subnet, DHCP range, registered controller IPs/labels, backup SSID name) saved so the wizard can show and edit them later",
+        "what": "the Show Network settings you choose (subnet, DHCP range, controller IPs/labels, backup SSID name)",
         "about": "household",
         "keptDays": null,
         "canDelete": true,
@@ -24,11 +24,11 @@
     "sensors": [],
     "remoteAccess": "none",
     "systemChanges": [
-      { "kind": "network", "what": "reconfigures network interfaces through FPP core's own network API: joins home WiFi on wlan0 (DHCP), sets eth0 to a private static address, enables a DHCP server and IP forwarding on eth0. Applied by FPP core (fppinit setupNetwork). The prior interface configuration is backed up before any change." },
-      { "kind": "network", "what": "adds reverse-proxy entries (proxy-config.conf) through FPP core's proxy API so show controllers are reachable through the player, triggering FPP's own Apache reload." }
+      { "kind": "network", "what": "reconfigures interfaces via FPP core's network API: wlan0 joins home WiFi (DHCP); eth0 becomes a private static segment with DHCP + IP forwarding" },
+      { "kind": "network", "what": "adds reverse-proxy entries via FPP core's proxy API so show controllers are reachable through the player (triggers FPP's own Apache reload)" }
     ],
     "closedCode": false,
-    "other": "Reads WiFi credentials only through FPP's own local network API in order to show and preserve the current configuration; the pre-shared key is masked in the UI, never written to logs or plugin state, and never transmitted off the device. The wizard changes networking only, and only when you confirm each step."
+    "other": "Network changes are applied by FPP core (fppinit setupNetwork, Apache reload); the prior interface configuration is backed up before any change, and the Show Network settings you choose are saved to plugindata so the wizard can show, edit or remove them later. Reads WiFi credentials only through FPP's own local network API in order to show and preserve the current configuration; the pre-shared key is masked in the UI, never written to logs or plugin state, and never transmitted off the device. The wizard changes networking only, and only when you confirm each step."
   },
   "versions": [
     {
